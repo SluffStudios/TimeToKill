@@ -1,0 +1,106 @@
+package com.timetokill;
+import java.awt.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import javax.swing.*;
+import javax.swing.border.EmptyBorder;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import net.runelite.client.ui.ColorScheme;
+import net.runelite.client.ui.PluginPanel;
+
+public class TimeToKillPanel extends PluginPanel
+{
+    private final TimeToKillPlugin plugin;
+    private final JComboBox<String> npcSelector = new JComboBox<>();
+    private final JTextField search = new JTextField();
+    private List<String> names = new ArrayList<>();
+    private String selected;
+    private boolean updating;
+    private final JLabel current = new JLabel("00:00.0"), status = new JLabel("Waiting for combat");
+    private final JLabel recent = new JLabel("--"), average = new JLabel("--"), hourly = new JLabel("--"), count = new JLabel("0");
+    private final JLabel[] best = {new JLabel("--"), new JLabel("--"), new JLabel("--")};
+    private final JCheckBox overlay = new JCheckBox("Show on-screen timer");
+    public TimeToKillPanel(TimeToKillPlugin plugin)
+    {
+        this.plugin = plugin;
+        setLayout(new BorderLayout());
+        JPanel content = new JPanel();
+        content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
+        content.setBackground(ColorScheme.DARK_GRAY_COLOR);
+        content.setBorder(new EmptyBorder(10,10,10,10));
+        JLabel title = new JLabel("Time To Kill");
+        title.setFont(title.getFont().deriveFont(Font.BOLD,20f));
+        title.setForeground(Color.ORANGE);
+        addItem(content,title); addItem(content,Box.createVerticalStrut(15));
+        addItem(content,new JLabel("Search NPCs"));
+        search.setMaximumSize(new Dimension(Integer.MAX_VALUE,28));
+        addItem(content,search);
+        search.getDocument().addDocumentListener(new DocumentListener()
+        {
+            public void insertUpdate(DocumentEvent e) { filter(); }
+            public void removeUpdate(DocumentEvent e) { filter(); }
+            public void changedUpdate(DocumentEvent e) { filter(); }
+        });
+        addItem(content,new JLabel("Selected NPC"));
+        npcSelector.setMaximumSize(new Dimension(Integer.MAX_VALUE,30));
+        npcSelector.addActionListener(e -> {
+            if (!updating && npcSelector.getSelectedItem() != null)
+            {
+                selected = (String) npcSelector.getSelectedItem();
+                plugin.selectNpc(selected);
+            }
+        });
+        addItem(content,npcSelector); addItem(content,Box.createVerticalStrut(15));
+        JPanel timer = card(); timer.setLayout(new BoxLayout(timer,BoxLayout.Y_AXIS));
+        JLabel label = new JLabel("Current Kill"); label.setAlignmentX(CENTER_ALIGNMENT); timer.add(label);
+        current.setFont(current.getFont().deriveFont(Font.BOLD,30f)); current.setForeground(Color.ORANGE);
+        current.setAlignmentX(CENTER_ALIGNMENT); status.setAlignmentX(CENTER_ALIGNMENT);
+        timer.add(current); timer.add(status); addItem(content,timer);
+        addItem(content,Box.createVerticalStrut(12));
+        JPanel stats = card(); stats.setLayout(new GridLayout(0,1,0,10));
+        stats.add(row("Most recent kill",recent)); stats.add(row("Average kill time",average));
+        stats.add(row("Kills per hour (est.)",hourly)); stats.add(row("Recorded kills",count)); addItem(content,stats);
+        addItem(content,Box.createVerticalStrut(15)); addItem(content,new JLabel("Top 3 Fastest Kills"));
+        JPanel records = card(); records.setLayout(new GridLayout(0,1,0,10));
+        best[0].setForeground(new Color(255,215,0)); best[1].setForeground(Color.LIGHT_GRAY); best[2].setForeground(new Color(205,127,50));
+        for (int i=0;i<3;i++) records.add(row(i==0?"#1 Personal Best":"#"+(i+1),best[i]));
+        addItem(content,records); addItem(content,Box.createVerticalStrut(15));
+        overlay.setSelected(plugin.isOverlayEnabled()); overlay.addActionListener(e -> plugin.setOverlayEnabled(overlay.isSelected())); addItem(content,overlay);
+        JButton reset = new JButton("Reset NPC Statistics");
+        reset.addActionListener(e -> { String npc=(String)npcSelector.getSelectedItem(); if(npc!=null && JOptionPane.showConfirmDialog(this,"Reset all recorded statistics for "+npc+"?","Reset Statistics",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION) plugin.resetStatistics(npc); });
+        addItem(content,reset); add(content,BorderLayout.NORTH);
+    }
+    private void addItem(JPanel p, Component c) {
+        if (c instanceof JComponent) {
+            ((JComponent) c).setAlignmentX(LEFT_ALIGNMENT);
+        }
+        p.add(c);
+    }
+    private JPanel card() { JPanel p=new JPanel(); p.setBackground(ColorScheme.DARKER_GRAY_COLOR); p.setBorder(new EmptyBorder(12,10,12,10)); return p; }
+    private JPanel row(String label,JLabel value) { JPanel p=new JPanel(new BorderLayout(5,0)); p.setOpaque(false); p.add(new JLabel(label),BorderLayout.WEST); p.add(value,BorderLayout.EAST); return p; }
+    private void filter()
+    {
+        boolean previous=updating; updating=true;
+        try {
+            String query=search.getText().trim().toLowerCase(Locale.ROOT);
+            List<String> matches=new ArrayList<>();
+            for(String name:names) if(name.toLowerCase(Locale.ROOT).contains(query)) matches.add(name);
+            npcSelector.setModel(new DefaultComboBoxModel<>(matches.toArray(new String[0])));
+            npcSelector.setSelectedItem(matches.contains(selected)?selected:null);
+        } finally { updating=previous; }
+    }
+    public void updatePanel(List<String> npcNames,String selectedNpc,String activeNpc,int currentTicks,int kills,int last,double avg,double rate,List<Integer> fastest,boolean overlayEnabled)
+    {
+        updating=true;
+        try {
+            if(!npcSelector.isPopupVisible() && (!names.equals(npcNames)||!Objects.equals(selected,selectedNpc))) { names=new ArrayList<>(npcNames); selected=selectedNpc; filter(); }
+            current.setText(KillStatistics.formatTime(currentTicks)); status.setText(activeNpc==null?"Waiting for combat":"Fighting "+activeNpc);
+            status.setForeground(activeNpc==null?Color.GRAY:new Color(100,210,120));
+            recent.setText(kills>0?KillStatistics.formatTime(last):"--"); average.setText(kills>0?KillStatistics.formatTime(avg):"--"); hourly.setText(kills>0?String.format(Locale.ROOT,"%.1f",rate):"--"); count.setText(String.valueOf(kills));
+            for(int i=0;i<3;i++) best[i].setText(fastest.size()>i?KillStatistics.formatTime(fastest.get(i)):"--"); overlay.setSelected(overlayEnabled);
+        } finally { updating=false; }
+    }
+}
