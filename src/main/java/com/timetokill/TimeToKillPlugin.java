@@ -36,7 +36,11 @@ import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.overlay.OverlayManager;
-import net.runelite.api.events.AnimationChanged;
+import net.runelite.api.events.ProjectileMoved;
+import net.runelite.api.Projectile;
+import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.Hitsplat;
+import net.runelite.api.HitsplatID;
 import net.runelite.api.events.HitsplatApplied;
 import java.util.Set;
 import java.util.HashSet;
@@ -76,6 +80,8 @@ public class TimeToKillPlugin extends Plugin
     private volatile TimeToKillPanel panel;
     private NavigationButton navigationButton;
 
+    private NPC pendingTarget;
+    private int pendingTargetTick;
     private NPC activeNpc;
     private String activeNpcName;
     private String selectedNpcName;
@@ -104,6 +110,54 @@ public class TimeToKillPlugin extends Plugin
 
     private boolean playerDamagedNpc;
     private boolean eligibleKill;
+    private String invalidReason;
+    private String rejectedNpcName;
+    private long rejectedAtNanos;
+    private WorldPoint lastPosition;
+    private final Map<Projectile, Integer> seenProjectiles = new java.util.IdentityHashMap<>();
+    private final Map<Projectile, Integer> debugProjectiles = new java.util.IdentityHashMap<>();
+    private final Set<NPC> interruptedNpcs = new HashSet<>();
+
+    public boolean isShowingRejectedKill()
+    {
+        return rejectedNpcName != null && activeNpc == null
+                && System.nanoTime() - rejectedAtNanos < 6_000_000_000L;
+    }
+    public String getRejectedNpcName() { return rejectedNpcName; }
+    public String getInvalidReason() { return invalidReason; }
+
+    private void invalidate(String reason, boolean stop)
+    {
+        if (activeNpc == null) return;
+        interruptedNpcs.add(activeNpc);
+        if (eligibleKill || invalidReason == null)
+        {
+            invalidReason = reason;
+            client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
+                    "[Time To Kill] Kill ineligible: " + reason, null);
+        }
+        eligibleKill = false;
+        if (stop)
+        {
+            rejectedNpcName = activeNpcName;
+            rejectedAtNanos = System.nanoTime();
+            resetTimer();
+        }
+        refreshPanel();
+    }
+
+    private void checkMovement()
+    {
+        if (client.getLocalPlayer() == null) return;
+        WorldPoint now = client.getLocalPlayer().getWorldLocation();
+        if (lastPosition != null && now != null && activeNpc != null
+                && (now.getPlane() != lastPosition.getPlane()
+                || now.distanceTo2D(lastPosition) > 3))
+        {
+            invalidate("Teleported / relocated", true);
+        }
+        lastPosition = now;
+    }
     private final Set<NPC> damagedNpcs = new HashSet<>();
     private int lastCombatTick;
     private static final int ABANDONED_COMBAT_TICKS = 50;
@@ -157,9 +211,11 @@ public class TimeToKillPlugin extends Plugin
     @Subscribe
     public void onMenuOptionClicked(MenuOptionClicked event)
     {
+
         if (event.isConsumed()
                 || client.getGameState() != GameState.LOGGED_IN
-                || !"Attack".equalsIgnoreCase(event.getMenuOption()))
+                || !("Attack".equalsIgnoreCase(event.getMenuOption())
+                || "WIDGET_TARGET_ON_NPC".equals(event.getMenuAction().name())))
         {
             return;
         }
@@ -176,102 +232,114 @@ public class TimeToKillPlugin extends Plugin
             return;
         }
 
+        pendingTarget = npc;
+        pendingTargetTick = client.getTickCount();
         selectedNpcName = npc.getName();
 
         refreshPanel();
     }
 
-    @Subscribe
-    public void onAnimationChanged(AnimationChanged event)
+    private void beginCombat(NPC npc, boolean fromHitsplat)
     {
-        if (client.getGameState() != GameState.LOGGED_IN
-                || client.getLocalPlayer() == null
-                || event.getActor() != client.getLocalPlayer())
-        {
-            return;
-        }
-
-        if (!(client.getLocalPlayer().getInteracting() instanceof NPC))
-        {
-            return;
-        }
-
-        NPC npc = (NPC) client.getLocalPlayer().getInteracting();
-
-        int animation = client.getLocalPlayer().getAnimation();
-
-        log.debug("Combat target: {}, animation: {}",
-                npc.getName(), animation);
-
-        if (!AttackAnimations.isAttack(animation))
-        {
-            return;
-        }
-
-        if (!ensureProfileLoaded())
-        {
-            return;
-        }
-
-        if (npc.getName() == null)
-        {
-            return;
-        }
-
-        if (npc == activeNpc)
-        {
-            lastCombatTick = client.getTickCount();
-            return;
-        }
-
+        if (npc.getName() == null || !ensureProfileLoaded()) return;
+        if (npc == activeNpc) return;
+        if (activeNpc != null) invalidate("Switched target", true);
         clearCompletedKill();
+        rejectedNpcName = null;
+        invalidReason = null;
         activeNpc = npc;
         activeNpcName = npc.getName();
         selectedNpcName = activeNpcName;
-
         startTick = client.getTickCount();
         lastCombatTick = startTick;
         playerDamagedNpc = false;
-
-        int healthRatio = npc.getHealthRatio();
-        int healthScale = npc.getHealthScale();
-        boolean injured = healthRatio >= 0 && healthScale > 0
-                && healthRatio < healthScale;
-        eligibleKill = !injured && !damagedNpcs.contains(npc);
-
+        int ratio = npc.getHealthRatio();
+        int scale = npc.getHealthScale();
+        eligibleKill = true;
+        if (interruptedNpcs.contains(npc) || damagedNpcs.contains(npc))
+            invalidate("Previously damaged or interrupted", false);
+        else if (!fromHitsplat && ratio >= 0 && scale > 0 && ratio < scale)
+            invalidate("NPC already injured", false);
         refreshPanel();
-
-        log.debug("Started combat timer for {}",
-                activeNpcName);
     }
+
+    @Subscribe
+    public void onProjectileMoved(ProjectileMoved event)
+    {
+        if (client.getGameState() != GameState.LOGGED_IN || client.getLocalPlayer() == null) return;
+        checkMovement();
+        Projectile projectile = event.getProjectile();
+        int debugCycle = client.getGameCycle();
+        debugProjectiles.entrySet().removeIf(e -> e.getValue() < debugCycle);
+        if (debugProjectiles.putIfAbsent(projectile, projectile.getEndCycle()) == null)
+        {
+            var local = client.getLocalPlayer();
+            var source = projectile.getSourceActor();
+            var target = projectile.getTargetActor();
+            boolean originMatch = projectile.getSourcePoint() != null
+                    && local.getWorldLocation().getPlane() == projectile.getSourcePoint().getPlane()
+                    && local.getWorldLocation().distanceTo2D(projectile.getSourcePoint()) <= 2;
+            boolean interactionMatch = target != null && local.getInteracting() == target;
+            boolean accepted = target instanceof NPC && (source == local
+                    || (source == null && originMatch && (interactionMatch
+                    || (target == pendingTarget && client.getTickCount() - pendingTargetTick <= 8))));
+        }
+        if (!(projectile.getTargetActor() instanceof NPC)) return;
+        NPC npc = (NPC) projectile.getTargetActor();
+        var player = client.getLocalPlayer();
+        // Some projectiles have no source actor. Require matching origin and target.
+        boolean owned = projectile.getSourceActor() == player;
+        if (!owned && projectile.getSourceActor() == null)
+        {
+            WorldPoint origin = projectile.getSourcePoint();
+            WorldPoint position = player.getWorldLocation();
+            owned = origin != null && position.getPlane() == origin.getPlane()
+                    && position.distanceTo2D(origin) <= 2
+                    && (player.getInteracting() == npc
+                    || (pendingTarget == npc && client.getTickCount() - pendingTargetTick <= 8));
+        }
+        if (!owned) return;
+        int cycle = client.getGameCycle();
+        seenProjectiles.entrySet().removeIf(e -> e.getValue() < cycle);
+        if (seenProjectiles.putIfAbsent(projectile, projectile.getEndCycle()) != null) return;
+        // Accept first observation, not only the first two client cycles.
+        log.debug("Outgoing projectile {} to {} at tick {}", projectile.getId(), npc.getName(), client.getTickCount());
+        beginCombat(npc, false);
+        if (npc == activeNpc) lastCombatTick = client.getTickCount();
+    }
+
     @Subscribe
     public void onHitsplatApplied(HitsplatApplied event)
     {
-        if (!(event.getActor() instanceof NPC))
-        {
-            return;
-        }
-
+        if (!(event.getActor() instanceof NPC) || !ensureProfileLoaded()) return;
+        checkMovement();
         NPC npc = (NPC) event.getActor();
-        if (event.getHitsplat().getAmount() > 0)
-        {
-            damagedNpcs.add(npc);
-        }
+        Hitsplat hit = event.getHitsplat();
+        int type = hit.getHitsplatType();
+        boolean direct = type == HitsplatID.BLOCK_ME
+                || type == HitsplatID.DAMAGE_ME
+                || type == HitsplatID.DAMAGE_ME_CYAN
+                || type == HitsplatID.DAMAGE_ME_ORANGE
+                || type == HitsplatID.DAMAGE_ME_YELLOW
+                || type == HitsplatID.DAMAGE_ME_WHITE
+                || type == HitsplatID.DAMAGE_ME_POISE
+                || type == HitsplatID.DAMAGE_MAX_ME
+                || type == HitsplatID.DAMAGE_MAX_ME_CYAN
+                || type == HitsplatID.DAMAGE_MAX_ME_ORANGE
+                || type == HitsplatID.DAMAGE_MAX_ME_YELLOW
+                || type == HitsplatID.DAMAGE_MAX_ME_WHITE
+                || type == HitsplatID.DAMAGE_MAX_ME_POISE;
 
-        if (npc != activeNpc)
+        if (direct && hit.isMine())
         {
-            return;
-        }
-
-        if (event.getHitsplat().isMine())
-        {
-            lastCombatTick = client.getTickCount();
-
-            if (event.getHitsplat().getAmount() > 0)
+            beginCombat(npc, true);
+            if (activeNpc == npc)
             {
-                playerDamagedNpc = true;
+                lastCombatTick = client.getTickCount();
+                if (hit.getAmount() > 0) playerDamagedNpc = true;
             }
         }
+        if (hit.getAmount() > 0) damagedNpcs.add(npc);
     }
 
     @Subscribe
@@ -280,7 +348,7 @@ public class TimeToKillPlugin extends Plugin
         if (event.getActor() == client.getLocalPlayer())
         {
             clearCompletedKill();
-            resetTimer();
+            invalidate("Player died", true);
             refreshPanel();
             return;
         }
@@ -296,6 +364,9 @@ public class TimeToKillPlugin extends Plugin
             return;
         }
 
+        checkMovement();
+        if (activeNpc == null) return;
+
         int ticks = Math.max(
                 1,
                 client.getTickCount() - startTick
@@ -304,12 +375,11 @@ public class TimeToKillPlugin extends Plugin
         String npcName = activeNpcName;
         boolean validKill = playerDamagedNpc && eligibleKill;
 
-        resetTimer();
+        if (!validKill) invalidate("No confirmed player damage", true);
+        else resetTimer();
 
         if (!validKill)
         {
-            client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
-                    "Kill not recorded: Ineligible combat attempt.", null);
             refreshPanel();
             return;
         }
@@ -368,6 +438,7 @@ public class TimeToKillPlugin extends Plugin
     public void onGameTick(GameTick event)
     {
         ensureProfileLoaded();
+        checkMovement();
 
         if (activeNpc != null
                 && client.getLocalPlayer() != null)
@@ -385,7 +456,7 @@ public class TimeToKillPlugin extends Plugin
                 log.debug("Abandoned combat with {}",
                         activeNpcName);
 
-                resetTimer();
+                invalidate("Combat abandoned", true);
             }
         }
 
@@ -395,10 +466,13 @@ public class TimeToKillPlugin extends Plugin
     @Subscribe
     public void onNpcDespawned(NpcDespawned event)
     {
+        if (pendingTarget == event.getNpc()) pendingTarget = null;
         damagedNpcs.remove(event.getNpc());
+        interruptedNpcs.remove(event.getNpc());
         if (event.getNpc() == activeNpc)
         {
-            resetTimer();
+            invalidate("NPC despawned", true);
+            interruptedNpcs.remove(event.getNpc());
             refreshPanel();
         }
     }
@@ -412,6 +486,7 @@ public class TimeToKillPlugin extends Plugin
                 || state == GameState.HOPPING
                 || state == GameState.CONNECTION_LOST)
         {
+            invalidate("Session interrupted", true);
             clearAccountData();
         }
         else if (state == GameState.LOGGED_IN)
@@ -610,6 +685,14 @@ public class TimeToKillPlugin extends Plugin
         clearCompletedKill();
         resetTimer();
         damagedNpcs.clear();
+        interruptedNpcs.clear();
+        seenProjectiles.clear();
+        debugProjectiles.clear();
+        lastPosition = null;
+        pendingTarget = null;
+        pendingTargetTick = 0;
+        rejectedNpcName = null;
+        invalidReason = null;
         statistics.clear();
         selectedNpcName = null;
         loadedProfile = null;
@@ -793,6 +876,7 @@ public class TimeToKillPlugin extends Plugin
         String selected = selectedNpcName;
         String active = activeNpcName;
         int current = getCurrentTicks();
+        String reason = (activeNpc != null && !eligibleKill || isShowingRejectedKill()) ? invalidReason : null;
 
         KillStatistics stats = statistics.get(selected);
 
@@ -829,7 +913,8 @@ public class TimeToKillPlugin extends Plugin
                     average,
                     hourly,
                     fastest,
-                    overlayEnabled
+                    overlayEnabled,
+                    reason
             );
         });
     }

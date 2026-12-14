@@ -23,14 +23,19 @@ public class TimeToKillOverlay extends OverlayPanel
     {
         panelComponent.getChildren().clear();
         boolean running = plugin.isTimerRunning();
+        boolean rejected = plugin.isShowingRejectedKill();
         boolean completed = plugin.isShowingCompletedKill();
-        if (!config.showOverlay() || (!running && !completed && !config.keepVisible())) return null;
-        String name = running ? plugin.getActiveNpcName() : completed ? plugin.getCompletedNpcName() : plugin.getSelectedNpcName();
+        if (!config.showOverlay() || (!running && !completed && !rejected && !config.keepVisible())) return null;
+        String name = running ? plugin.getActiveNpcName() : completed ? plugin.getCompletedNpcName() : rejected ? plugin.getRejectedNpcName() : plugin.getSelectedNpcName();
         if (name == null) return null;
         panelComponent.setPreferredSize(new Dimension(180, 0));
         panelComponent.setBackgroundColor(new Color(25, 25, 25, 210));
         if (config.showNpcName()) panelComponent.getChildren().add(TitleComponent.builder().text(name).color(Color.ORANGE).build());
-        if (config.showCurrent()) line(completed ? "Finished:" : "Current:", running ? KillStatistics.formatTime(plugin.getCurrentTicks()) : completed ? KillStatistics.formatTime(plugin.getCompletedTicks()) : "--", Color.WHITE);
+        String reason = (running || rejected) ? plugin.getInvalidReason() : null;
+        if (reason != null) {
+            line("Kill:", "Ineligible", Color.RED);
+        }
+        else if (config.showCurrent()) line(completed ? "Finished:" : "Current:", running ? KillStatistics.formatTime(plugin.getCurrentTicks()) : completed ? KillStatistics.formatTime(plugin.getCompletedTicks()) : "--", Color.WHITE);
         KillStatistics stats = plugin.getStatistics(name);
         boolean recorded = stats != null && stats.getKillCount() > 0;
         if (config.showPersonalBest()) line("Personal best:", recorded ? KillStatistics.formatTime(stats.getPersonalBest()) : "--", Color.GREEN);

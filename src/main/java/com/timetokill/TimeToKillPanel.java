@@ -92,13 +92,19 @@ public class TimeToKillPanel extends PluginPanel
             npcSelector.setSelectedItem(matches.contains(selected)?selected:null);
         } finally { updating=previous; }
     }
-    public void updatePanel(List<String> npcNames,String selectedNpc,String activeNpc,int currentTicks,int kills,int last,double avg,double rate,List<Integer> fastest,boolean overlayEnabled)
+    public void updatePanel(List<String> npcNames,String selectedNpc,String activeNpc,int currentTicks,int kills,int last,double avg,double rate,List<Integer> fastest,boolean overlayEnabled,String invalidReason)
     {
         updating=true;
         try {
             if(!npcSelector.isPopupVisible() && (!names.equals(npcNames)||!Objects.equals(selected,selectedNpc))) { names=new ArrayList<>(npcNames); selected=selectedNpc; filter(); }
             current.setText(KillStatistics.formatTime(currentTicks)); status.setText(activeNpc==null?"Waiting for combat":"Fighting "+activeNpc);
             status.setForeground(activeNpc==null?Color.GRAY:new Color(100,210,120));
+            current.setForeground(invalidReason == null ? Color.ORANGE : Color.RED);
+            if (invalidReason != null) {
+                current.setText("Ineligible");
+                status.setText(invalidReason);
+                status.setForeground(Color.RED);
+            }
             recent.setText(kills>0?KillStatistics.formatTime(last):"--"); average.setText(kills>0?KillStatistics.formatTime(avg):"--"); hourly.setText(kills>0?String.format(Locale.ROOT,"%.1f",rate):"--"); count.setText(String.valueOf(kills));
             for(int i=0;i<3;i++) best[i].setText(fastest.size()>i?KillStatistics.formatTime(fastest.get(i)):"--"); overlay.setSelected(overlayEnabled);
         } finally { updating=false; }
