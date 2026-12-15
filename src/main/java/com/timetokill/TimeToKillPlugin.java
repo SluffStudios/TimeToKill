@@ -108,37 +108,6 @@ public class TimeToKillPlugin extends Plugin
         completedAtNanos = 0;
     }
 
-    @Inject
-    private net.runelite.client.game.NPCManager npcManager;
-
-    private NPC healthProbeNpc;
-    private int healthProbeTick;
-    private int healthProbeDamage;
-    private int healthProbeHits;
-    private boolean healthProbeOtherDamage;
-
-    private void reportHealthProbe(String phase)
-    {
-        NPC npc = healthProbeNpc;
-        if (npc == null) return;
-        Integer max = npcManager.getHealth(npc.getId());
-        int ratio = npc.getHealthRatio(), scale = npc.getHealthScale();
-        String verdict = "UNKNOWN";
-        String range = "unknown";
-        if (max != null && max > 0 && scale > 1 && ratio >= 0 && ratio <= scale)
-        {
-            // Conservative bounds for the usual quantized health bar.
-            long low = ratio == 0 ? 0 : Math.max(1, (long) (ratio - 1) * max / (scale - 1));
-            long high = ratio == 0 ? 0 : Math.min(max, ((long) ratio * max + scale - 2) / (scale - 1));
-            range = (low + healthProbeDamage) + ".." + (high + healthProbeDamage);
-            if (!healthProbeOtherDamage && healthProbeHits == 1)
-                verdict = high + healthProbeDamage < max ? "POSSIBLY_INJURED" : "FULL_HEALTH_POSSIBLE";
-        }
-        log.info("TTK_HEALTH {} tick={} npc={} index={} maxHP={} firstHit={} hp={}/{} estimatedStartingHP={} verdict={} hits={} otherDamage={} currentEligibility={}",
-                phase, client.getTickCount(), npc.getName(), npc.getIndex(), max, healthProbeDamage,
-                ratio, scale, range, verdict, healthProbeHits, healthProbeOtherDamage, eligibleKill);
-    }
-
     private boolean playerDamagedNpc;
     private boolean eligibleKill;
     private String invalidReason;
@@ -146,19 +115,9 @@ public class TimeToKillPlugin extends Plugin
     private long rejectedAtNanos;
     private WorldPoint lastPosition;
     private final Map<Projectile, Integer> seenProjectiles = new java.util.IdentityHashMap<>();
-    private final Map<Projectile, Integer> debugProjectiles = new java.util.IdentityHashMap<>();
     private final Set<NPC> interruptedNpcs = new HashSet<>();
     private final Set<String> interruptedIdentities = new HashSet<>();
     private final Map<NPC, Boolean> priorHealth = new HashMap<>();
-    private void traceNpc(String event, NPC npc)
-    {
-        if (npc == null) return;
-        log.info("TTK_TRACE {} tick={} world={} name={} id={} index={} object={} location={} hp={}/{} prior={} interruptedObject={} damaged={} eligible={} savedIdentities={}",
-                event, client.getTickCount(), client.getWorld(), npc.getName(), npc.getId(), npc.getIndex(),
-                System.identityHashCode(npc), npc.getWorldLocation(), npc.getHealthRatio(), npc.getHealthScale(),
-                priorHealth.get(npc), interruptedNpcs.contains(npc), damagedNpcs.contains(npc), eligibleKill, interruptedIdentities);
-    }
-
     private String npcIdentity(NPC npc) {
         return client.getWorld() + ":" + npc.getId() + ":" + npc.getIndex();
     }
@@ -176,7 +135,6 @@ public class TimeToKillPlugin extends Plugin
         if (activeNpc == null) return;
         interruptedNpcs.add(activeNpc);
         interruptedIdentities.add(npcIdentity(activeNpc));
-        traceNpc("INVALIDATE " + reason, activeNpc);
         if (eligibleKill || invalidReason == null)
         {
             invalidReason = reason;
@@ -279,8 +237,6 @@ public class TimeToKillPlugin extends Plugin
             return;
         }
 
-        traceNpc("CLICK", npc);
-        log.info("TTK_HEALTH BEFORE_ATTACK npc={} index={} maxHP={} hp={}/{}", npc.getName(), npc.getIndex(), npcManager.getHealth(npc.getId()), npc.getHealthRatio(), npc.getHealthScale());
         pendingTarget = npc;
         pendingTargetTick = client.getTickCount();
         selectedNpcName = npc.getName();
@@ -292,12 +248,10 @@ public class TimeToKillPlugin extends Plugin
     {
         if (npc.getName() == null || !ensureProfileLoaded()) return;
         if (npc == activeNpc) return;
-        traceNpc("BEGIN fromHitsplat=" + fromHitsplat, npc);
         if (activeNpc != null) invalidate("Switched target", true);
         clearCompletedKill();
         rejectedNpcName = null;
         invalidReason = null;
-        healthProbeNpc = null;
         activeNpc = npc;
         activeNpcName = npc.getName();
         selectedNpcName = activeNpcName;
@@ -312,7 +266,6 @@ public class TimeToKillPlugin extends Plugin
         else if (Boolean.TRUE.equals(priorHealth.get(npc)) || (!fromHitsplat && ratio >= 0 && scale > 0 && ratio < scale)
                 || interruptedIdentities.contains(npcIdentity(npc)))
             invalidate("NPC already injured", false);
-        traceNpc("BEGIN RESULT", npc);
         refreshPanel();
     }
 
@@ -322,21 +275,6 @@ public class TimeToKillPlugin extends Plugin
         if (client.getGameState() != GameState.LOGGED_IN || client.getLocalPlayer() == null) return;
         checkMovement();
         Projectile projectile = event.getProjectile();
-        int debugCycle = client.getGameCycle();
-        debugProjectiles.entrySet().removeIf(e -> e.getValue() < debugCycle);
-        if (debugProjectiles.putIfAbsent(projectile, projectile.getEndCycle()) == null)
-        {
-            var local = client.getLocalPlayer();
-            var source = projectile.getSourceActor();
-            var target = projectile.getTargetActor();
-            boolean originMatch = projectile.getSourcePoint() != null
-                    && local.getWorldLocation().getPlane() == projectile.getSourcePoint().getPlane()
-                    && local.getWorldLocation().distanceTo2D(projectile.getSourcePoint()) <= 2;
-            boolean interactionMatch = target != null && local.getInteracting() == target;
-            boolean accepted = target instanceof NPC && (source == local
-                    || (source == null && originMatch && (interactionMatch
-                    || (target == pendingTarget && client.getTickCount() - pendingTargetTick <= 8))));
-        }
         if (!(projectile.getTargetActor() instanceof NPC)) return;
         NPC npc = (NPC) projectile.getTargetActor();
         var player = client.getLocalPlayer();
@@ -356,7 +294,6 @@ public class TimeToKillPlugin extends Plugin
         seenProjectiles.entrySet().removeIf(e -> e.getValue() < cycle);
         if (seenProjectiles.putIfAbsent(projectile, projectile.getEndCycle()) != null) return;
         // Accept first observation, not only the first two client cycles.
-        log.debug("Outgoing projectile {} to {} at tick {}", projectile.getId(), npc.getName(), client.getTickCount());
         beginCombat(npc, false);
         if (npc == activeNpc) lastCombatTick = client.getTickCount();
     }
@@ -383,26 +320,12 @@ public class TimeToKillPlugin extends Plugin
                 || type == HitsplatID.DAMAGE_MAX_ME_WHITE
                 || type == HitsplatID.DAMAGE_MAX_ME_POISE;
 
-        if (healthProbeNpc == npc && hit.getAmount() > 0)
-        {
-            healthProbeHits++;
-            if (!(direct && hit.isMine())) healthProbeOtherDamage = true;
-        }
         if (direct && hit.isMine())
         {
             beginCombat(npc, true);
             if (activeNpc == npc)
             {
                 lastCombatTick = client.getTickCount();
-                if (hit.getAmount() > 0 && !playerDamagedNpc)
-                {
-                    healthProbeNpc = npc;
-                    healthProbeTick = client.getTickCount();
-                    healthProbeDamage = hit.getAmount();
-                    healthProbeHits = 1;
-                    healthProbeOtherDamage = false;
-                    reportHealthProbe("FIRST_HIT");
-                }
                 if (hit.getAmount() > 0) playerDamagedNpc = true;
             }
         }
@@ -414,8 +337,6 @@ public class TimeToKillPlugin extends Plugin
     {
         if (event.getActor() == client.getLocalPlayer())
         {
-            log.info("TTK_TRACE PLAYER DEATH active={}", activeNpcName);
-            traceNpc("PLAYER DEATH", activeNpc);
             clearCompletedKill();
             invalidate("Player died", true);
             refreshPanel();
@@ -424,8 +345,6 @@ public class TimeToKillPlugin extends Plugin
 
         if (event.getActor() instanceof NPC) {
             NPC dead = (NPC) event.getActor();
-            if (healthProbeNpc == dead) reportHealthProbe("NPC_DEATH");
-            traceNpc("NPC DEATH", dead);
             interruptedIdentities.remove(npcIdentity(dead));
             priorHealth.remove(dead);
         }
@@ -514,17 +433,12 @@ public class TimeToKillPlugin extends Plugin
     public void onGameTick(GameTick event)
     {
         ensureProfileLoaded();
-        if (healthProbeNpc != null)
-        {
-            reportHealthProbe("GAME_TICK");
-            if (client.getTickCount() - healthProbeTick >= 2) healthProbeNpc = null;
-        }
         for (NPC npc : client.getNpcs()) {
             int ratio = npc.getHealthRatio(), scale = npc.getHealthScale();
             if (ratio >= 0 && scale > 0) {
                 priorHealth.put(npc, ratio < scale);
-                if (ratio == scale && npc != activeNpc && interruptedIdentities.remove(npcIdentity(npc)))
-                    traceNpc("CLEARED IDENTITY FULL HEALTH", npc);
+                if (ratio == scale && npc != activeNpc)
+                    interruptedIdentities.remove(npcIdentity(npc));
             }
         }
         checkMovement();
@@ -555,8 +469,6 @@ public class TimeToKillPlugin extends Plugin
     @Subscribe
     public void onNpcDespawned(NpcDespawned event)
     {
-        if (event.getNpc() == activeNpc || interruptedNpcs.contains(event.getNpc())) traceNpc("DESPAWN", event.getNpc());
-        if (healthProbeNpc == event.getNpc()) healthProbeNpc = null;
         if (pendingTarget == event.getNpc()) pendingTarget = null;
         priorHealth.remove(event.getNpc());
         damagedNpcs.remove(event.getNpc());
@@ -573,7 +485,6 @@ public class TimeToKillPlugin extends Plugin
     public void onGameStateChanged(GameStateChanged event)
     {
         GameState state = event.getGameState();
-        log.info("TTK_TRACE GAME STATE {} savedIdentities={}", state, interruptedIdentities);
 
         if (state == GameState.LOGIN_SCREEN
                 || state == GameState.HOPPING
@@ -775,16 +686,13 @@ public class TimeToKillPlugin extends Plugin
 
     private void clearAccountData()
     {
-        log.info("TTK_TRACE CLEAR ACCOUNT savedIdentities={}", interruptedIdentities);
         clearCompletedKill();
         resetTimer();
         damagedNpcs.clear();
         interruptedNpcs.clear();
         interruptedIdentities.clear();
         priorHealth.clear();
-        healthProbeNpc = null;
         seenProjectiles.clear();
-        debugProjectiles.clear();
         lastPosition = null;
         pendingTarget = null;
         pendingTargetTick = 0;
