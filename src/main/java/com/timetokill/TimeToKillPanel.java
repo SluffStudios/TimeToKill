@@ -22,6 +22,12 @@ public class TimeToKillPanel extends PluginPanel
     private final JLabel current = new JLabel("00:00.0"), status = new JLabel("Waiting for combat");
     private final JLabel recent = new JLabel("--"), average = new JLabel("--"), hourly = new JLabel("--"), count = new JLabel("0");
     private final JLabel[] best = {new JLabel("--"), new JLabel("--"), new JLabel("--")};
+    private final DefaultListModel<String> historyModel = new DefaultListModel<>();
+    private final JList<String> historyList = new JList<>(historyModel);
+    private final JLabel legacyLabel = new JLabel();
+    private List<Integer> shownHistory = new ArrayList<>();
+    private String historyNpc;
+    private long historyVersion;
     private final JCheckBox overlay = new JCheckBox("Show on-screen timer");
     public TimeToKillPanel(TimeToKillPlugin plugin)
     {
@@ -68,6 +74,26 @@ public class TimeToKillPanel extends PluginPanel
         best[0].setForeground(new Color(255,215,0)); best[1].setForeground(Color.LIGHT_GRAY); best[2].setForeground(new Color(205,127,50));
         for (int i=0;i<3;i++) records.add(row(i==0?"#1 Personal Best":"#"+(i+1),best[i]));
         addItem(content,records); addItem(content,Box.createVerticalStrut(15));
+        JToggleButton historyToggle = new JToggleButton("Kill History");
+        JPanel historyCard = card(); historyCard.setLayout(new BoxLayout(historyCard, BoxLayout.Y_AXIS));
+        historyList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        JScrollPane historyScroll = new JScrollPane(historyList);
+        historyScroll.setPreferredSize(new Dimension(160,150));
+        historyScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE,150));
+        historyCard.add(legacyLabel); historyCard.add(historyScroll);
+        JButton delete = new JButton("Delete selected kill");
+        delete.addActionListener(e -> {
+            int row = historyList.getSelectedIndex();
+            if (row < 0 || historyNpc == null) return;
+            String npc = historyNpc; long version = historyVersion;
+            int index = shownHistory.size()-1-row;
+            String time = KillStatistics.formatTime(shownHistory.get(index));
+            if (JOptionPane.showConfirmDialog(this, "Delete " + npc + " kill (" + time + ")?", "Delete kill", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION)
+                plugin.deleteKill(npc,index,version);
+        });
+        historyCard.add(delete); historyCard.setVisible(false);
+        historyToggle.addActionListener(e -> { historyCard.setVisible(historyToggle.isSelected()); revalidate(); });
+        addItem(content,historyToggle); addItem(content,historyCard);
         overlay.setSelected(plugin.isOverlayEnabled()); overlay.addActionListener(e -> plugin.setOverlayEnabled(overlay.isSelected())); addItem(content,overlay);
         JButton reset = new JButton("Reset NPC Statistics");
         reset.addActionListener(e -> { String npc=(String)npcSelector.getSelectedItem(); if(npc!=null && JOptionPane.showConfirmDialog(this,"Reset all recorded statistics for "+npc+"?","Reset Statistics",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION) plugin.resetStatistics(npc); });
@@ -92,7 +118,7 @@ public class TimeToKillPanel extends PluginPanel
             npcSelector.setSelectedItem(matches.contains(selected)?selected:null);
         } finally { updating=previous; }
     }
-    public void updatePanel(List<String> npcNames,String selectedNpc,String activeNpc,int currentTicks,int kills,int last,double avg,double rate,List<Integer> fastest,boolean overlayEnabled,String invalidReason)
+    public void updatePanel(List<String> npcNames,String selectedNpc,String activeNpc,int currentTicks,int kills,int last,double avg,double rate,List<Integer> fastest,boolean overlayEnabled,String invalidReason,List<Integer> history,int legacy,long version)
     {
         updating=true;
         try {
@@ -100,11 +126,13 @@ public class TimeToKillPanel extends PluginPanel
             current.setText(KillStatistics.formatTime(currentTicks)); status.setText(activeNpc==null?"Waiting for combat":"Fighting "+activeNpc);
             status.setForeground(activeNpc==null?Color.GRAY:new Color(100,210,120));
             current.setForeground(invalidReason == null ? Color.ORANGE : Color.RED);
-            if (invalidReason != null) {
-                current.setText("Ineligible");
-                status.setText(invalidReason);
-                status.setForeground(Color.RED);
+            if (invalidReason != null) { current.setText("Ineligible"); status.setText(invalidReason); status.setForeground(Color.RED); }
+            if (!Objects.equals(historyNpc,selectedNpc) || historyVersion != version || !shownHistory.equals(history)) {
+                historyNpc=selectedNpc; historyVersion=version; shownHistory=new ArrayList<>(history);
+                historyModel.clear();
+                for(int i=history.size()-1;i>=0;i--) historyModel.addElement("#"+(legacy+i+1)+"  "+KillStatistics.formatTime(history.get(i)));
             }
+            legacyLabel.setText(legacy > 0 ? legacy+" older kills (no history)" : "Recorded kill history");
             recent.setText(kills>0?KillStatistics.formatTime(last):"--"); average.setText(kills>0?KillStatistics.formatTime(avg):"--"); hourly.setText(kills>0?String.format(Locale.ROOT,"%.1f",rate):"--"); count.setText(String.valueOf(kills));
             for(int i=0;i<3;i++) best[i].setText(fastest.size()>i?KillStatistics.formatTime(fastest.get(i)):"--"); overlay.setSelected(overlayEnabled);
         } finally { updating=false; }
