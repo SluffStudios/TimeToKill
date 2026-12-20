@@ -22,6 +22,8 @@ public class TimeToKillPanel extends PluginPanel
     private final JLabel current = new JLabel("00:00.0"), status = new JLabel("Waiting for combat");
     private final JLabel recent = new JLabel("--"), average = new JLabel("--"), hourly = new JLabel("--"), count = new JLabel("0");
     private final JLabel[] best = {new JLabel("--"), new JLabel("--"), new JLabel("--")};
+    private final JButton[] removeBest = new JButton[3];
+    private List<Integer> shownFastest = new ArrayList<>();
     private final DefaultListModel<String> historyModel = new DefaultListModel<>();
     private final JList<String> historyList = new JList<>(historyModel);
     private final JLabel legacyLabel = new JLabel();
@@ -72,7 +74,28 @@ public class TimeToKillPanel extends PluginPanel
         addItem(content,Box.createVerticalStrut(15)); addItem(content,new JLabel("Top 3 Fastest Kills"));
         JPanel records = card(); records.setLayout(new GridLayout(0,1,0,10));
         best[0].setForeground(new Color(255,215,0)); best[1].setForeground(Color.LIGHT_GRAY); best[2].setForeground(new Color(205,127,50));
-        for (int i=0;i<3;i++) records.add(row(i==0?"#1 Personal Best":"#"+(i+1),best[i]));
+        for (int i = 0; i < 3; i++)
+        {
+            final int rank = i;
+            JButton remove = new JButton("×");
+            remove.setMargin(new Insets(0, 4, 0, 4));
+            remove.setToolTipText("Remove #" + (i + 1) + " kill time");
+            remove.getAccessibleContext().setAccessibleName("Remove #" + (i + 1) + " kill time");
+            remove.setEnabled(false);
+            remove.addActionListener(e -> confirmRemoveBest(rank));
+            removeBest[i] = remove;
+
+            JPanel value = new JPanel(new BorderLayout(5, 0));
+            value.setOpaque(false);
+            value.add(best[i], BorderLayout.CENTER);
+            value.add(remove, BorderLayout.EAST);
+
+            JPanel record = new JPanel(new BorderLayout(5, 0));
+            record.setOpaque(false);
+            record.add(new JLabel(i == 0 ? "#1 Personal Best" : "#" + (i + 1)), BorderLayout.WEST);
+            record.add(value, BorderLayout.EAST);
+            records.add(record);
+        }
         addItem(content,records); addItem(content,Box.createVerticalStrut(15));
         JToggleButton historyToggle = new JToggleButton("Kill History");
         JPanel historyCard = card(); historyCard.setLayout(new BoxLayout(historyCard, BoxLayout.Y_AXIS));
@@ -99,6 +122,26 @@ public class TimeToKillPanel extends PluginPanel
         reset.addActionListener(e -> { String npc=(String)npcSelector.getSelectedItem(); if(npc!=null && JOptionPane.showConfirmDialog(this,"Reset all recorded statistics for "+npc+"?","Reset Statistics",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION) plugin.resetStatistics(npc); });
         addItem(content,reset); add(content,BorderLayout.NORTH);
     }
+    private void confirmRemoveBest(int rank)
+    {
+        if (historyNpc == null || !Objects.equals(historyNpc, npcSelector.getSelectedItem())
+                || rank < 0 || rank >= shownFastest.size())
+        {
+            return;
+        }
+
+        String npc = historyNpc;
+        long version = historyVersion;
+        String time = KillStatistics.formatTime(shownFastest.get(rank));
+        if (JOptionPane.showConfirmDialog(this,
+                "Remove " + npc + " #" + (rank + 1) + " time (" + time + ")?"
+                        + "\nThis removes one recorded kill. Older unrecorded times cannot be recovered.",
+                "Remove kill time", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION)
+        {
+            plugin.deleteFastestKill(npc, rank, version);
+        }
+    }
+
     private void addItem(JPanel p, Component c) {
         if (c instanceof JComponent) {
             ((JComponent) c).setAlignmentX(LEFT_ALIGNMENT);
@@ -133,8 +176,15 @@ public class TimeToKillPanel extends PluginPanel
                 for(int i=history.size()-1;i>=0;i--) historyModel.addElement("#"+(legacy+i+1)+"  "+KillStatistics.formatTime(history.get(i)));
             }
             legacyLabel.setText(legacy > 0 ? legacy+" older kills (no history)" : "Recorded kill history");
-            recent.setText(kills>0?KillStatistics.formatTime(last):"--"); average.setText(kills>0?KillStatistics.formatTime(avg):"--"); hourly.setText(kills>0?String.format(Locale.ROOT,"%.1f",rate):"--"); count.setText(String.valueOf(kills));
-            for(int i=0;i<3;i++) best[i].setText(fastest.size()>i?KillStatistics.formatTime(fastest.get(i)):"--"); overlay.setSelected(overlayEnabled);
+            recent.setText(kills>0 && last>0?KillStatistics.formatTime(last):"--"); average.setText(kills>0?KillStatistics.formatTime(avg):"--"); hourly.setText(kills>0?String.format(Locale.ROOT,"%.1f",rate):"--"); count.setText(String.valueOf(kills));
+            shownFastest = new ArrayList<>(fastest);
+            for (int i = 0; i < 3; i++)
+            {
+                boolean hasTime = fastest.size() > i;
+                best[i].setText(hasTime ? KillStatistics.formatTime(fastest.get(i)) : "--");
+                removeBest[i].setEnabled(hasTime && selectedNpc != null);
+            }
+            overlay.setSelected(overlayEnabled);
         } finally { updating=false; }
     }
 }

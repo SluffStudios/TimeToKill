@@ -852,17 +852,52 @@ public class TimeToKillPlugin extends Plugin
         });
     }
 
-    public void deleteKill(String npc, int index, long expectedVersion) {
+    public void deleteKill(String npc, int index, long expectedVersion)
+    {
+        deleteRecordedKill(npc, index, expectedVersion, false);
+    }
+
+    public void deleteFastestKill(String npc, int rank, long expectedVersion)
+    {
+        deleteRecordedKill(npc, rank, expectedVersion, true);
+    }
+
+    private void deleteRecordedKill(String npc, int index, long expectedVersion, boolean ranked)
+    {
         String profile = configManager.getRSProfileKey();
-        clientThread.invoke(() -> {
-            if (profile == null || !profile.equals(configManager.getRSProfileKey()) || !ensureProfileLoaded()) return;
+        clientThread.invoke(() ->
+        {
+            if (profile == null || !profile.equals(configManager.getRSProfileKey()) || !ensureProfileLoaded())
+            {
+                return;
+            }
+
             KillStatistics stats = statistics.get(npc);
-            if (stats == null || !stats.deleteKill(index, expectedVersion)) return;
-            if (stats.getKillCount() == 0) {
+            if (stats == null || !(ranked
+                    ? stats.deleteFastestKill(index, expectedVersion)
+                    : stats.deleteKill(index, expectedVersion)))
+            {
+                client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
+                        "Time To Kill: Records changed. Please select the kill again.", null);
+                refreshPanel();
+                return;
+            }
+
+            if (stats.getKillCount() == 0)
+            {
                 statistics.remove(npc);
                 configManager.unsetRSProfileConfiguration(CONFIG_GROUP, getStatisticsKey(npc));
-            } else saveStatistics(npc, stats);
-            if (npc.equals(completedNpcName)) clearCompletedKill();
+            }
+            else
+            {
+                saveStatistics(npc, stats);
+            }
+
+            if (npc.equals(completedNpcName))
+            {
+                clearCompletedKill();
+            }
+
             refreshPanel();
         });
     }
